@@ -1,7 +1,7 @@
 import { getLevel, nextLevelId, parsedOf } from '../../levels.ts';
 import { isGoal, keyOf, occupancy, rangeOf, sameDir, starsOf, type Move } from '../../logic.ts';
-import { solve } from '../../solver.ts';
 import { carSvg } from '../art.ts';
+import { HintService } from '../hint.ts';
 import { iconBack, iconGear, iconHelp, iconHint, iconReset, iconUndo } from '../icons.ts';
 import { openHelpSheet, openSettingsSheet } from '../sheets.ts';
 import { sfx } from '../sfx.ts';
@@ -12,7 +12,9 @@ const stars = (n: number): string => [0, 1, 2].map((i) => `<span class="star${i 
 /** 導入面のひとこと */
 const TUTORIAL: Record<string, string> = {
   '1-1': 'くるまを ドラッグ！ あかい バスを でぐちへ',
-  '1-2': 'おなじ くるまを つづけて うごかしても 1 手',
+  '1-2': 'じゃまな くるまは ぜんぶ どかそう',
+  '1-3': 'どかすために ほかの くるまも うごかそう',
+  '1-4': 'おなじ くるまを つづけて うごかしても 1 手',
 };
 
 interface Snap {
@@ -49,6 +51,7 @@ export function renderGame(root: HTMLElement, levelId: string, deps: Deps): () =
   let plan: Move[] = [];
   let hintEl: HTMLElement | null = null;
   let hintCar = -1;
+  const hints = new HintService(P);
   const timers = new Set<number>();
   const later = (fn: () => void, ms: number): void => {
     const id = window.setTimeout(() => {
@@ -73,11 +76,11 @@ export function renderGame(root: HTMLElement, levelId: string, deps: Deps): () =
         </div>
         <div class="status-bar">
           <span class="stat"><span class="stat-label">てすう</span><span class="stat-num moves">0</span><span class="stat-label">/ さいたん ${level.par}</span></span>
-          <span class="stat stars-stat"></span>
         </div>
       </header>
       <div class="board-wrap"><div class="board" style="--n:${n}">${cellHtml}<div class="exit" aria-hidden="true"><svg viewBox="0 0 16 24" aria-hidden="true"><path d="M4 5 L12 12 L4 19" fill="none" stroke="#2fa866" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/></svg></div></div></div>
-      <p class="msg" aria-live="polite"></p>
+      <p class="msg"></p>
+      <p class="sr-only" aria-live="polite"></p>
       <footer class="footer tools">
         <button class="tool undo-btn" type="button" aria-label="ひとつもどす" disabled>${iconUndo()}</button>
         <button class="tool retry-btn" type="button" aria-label="やりなおし">${iconReset()}</button>
@@ -158,9 +161,6 @@ export function renderGame(root: HTMLElement, levelId: string, deps: Deps): () =
   const refresh = (): void => {
     q('.moves').textContent = String(moves);
     undoBtn.disabled = hist.length === 0 || cleared || busy;
-    const s = starsOf(Math.max(moves, 0), level.par);
-    q('.stars-stat').innerHTML = stars(s);
-    q('.stars-stat').setAttribute('aria-label', `いまの ★ ${s}`);
   };
 
   const persist = (): void => {
@@ -227,7 +227,8 @@ export function renderGame(root: HTMLElement, levelId: string, deps: Deps): () =
     hintEl.innerHTML = `${carSvg(m.car, car.len, car.h)}<span class="hint-arrow" style="--rot:${rot}deg"><svg viewBox="0 0 24 24"><path d="M4 12 H18 M12 5 L19 12 L12 19" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
     boardEl.appendChild(hintEl);
     placeHint();
-    say(`ひかった くるまを ${dirWord(m)}へ ${Math.abs(m.to - m.from)} マス`);
+    // 見た目は影の車と矢印だけ。言葉は読み上げ用に隠して出す
+    q('.sr-only').textContent = `ひかった くるまを ${dirWord(m)}へ ${Math.abs(m.to - m.from)} マス`;
   };
   const doHint = (): void => {
     if (cleared || busy) return;
@@ -240,9 +241,12 @@ export function renderGame(root: HTMLElement, levelId: string, deps: Deps): () =
       if (j >= 0 && plan[j]) showHint(plan[j]!);
     };
     if (j >= 0 && plan[j]) return show();
-    say('かんがえちゅう…');
-    later(() => {
-      const path = solve(P, pos);
+    // 計算は Worker（距離表）に頼む。120ms 以内に答えが来れば、何も表示せずにそのまま出す
+    const slow = window.setTimeout(() => say('かんがえちゅう…'), 120);
+    void hints.hint(pos.slice()).then((path) => {
+      window.clearTimeout(slow);
+      if (disposed) return;
+      if (keyOf(P, pos) !== key || cleared) return idleMsg(); // 待っている間に動かした
       if (!path || !path.length) return idleMsg();
       // 手順の途中の状態の key を作っておく（次のヒントは計算しない）
       const cur = pos.slice();
@@ -253,7 +257,7 @@ export function renderGame(root: HTMLElement, levelId: string, deps: Deps): () =
         planKeys.push(keyOf(P, cur));
       }
       show();
-    }, 30);
+    });
   };
 
   // ---- 手を確定する ----
@@ -309,7 +313,10 @@ export function renderGame(root: HTMLElement, levelId: string, deps: Deps): () =
     id: number;
     sx: number;
     sy: number;
-    ref: number;
+    /** 触った瞬間の軸方向の位置 */
+    sa: number;
+    /** 閾値を越えるまでに指が進んだぶん。車が指に追いつくまで少しずつ 0 にする（車が 7px 飛ばないように） */
+    off: number;
     started: boolean;
     from: number;
     lo: number;
@@ -327,7 +334,7 @@ export function renderGame(root: HTMLElement, levelId: string, deps: Deps): () =
     el.setPointerCapture(ev.pointerId);
     const occ = occupancy(P, pos);
     const { lo, hi } = rangeOf(P, pos, occ, i);
-    drag = { i, id: ev.pointerId, sx: ev.clientX, sy: ev.clientY, ref: 0, started: false, from: pos[i]!, lo, hi, f: pos[i]!, cell: pos[i]!, hit: false };
+    drag = { i, id: ev.pointerId, sx: ev.clientX, sy: ev.clientY, sa: P.cars[i]!.h ? ev.clientX : ev.clientY, off: 0, started: false, from: pos[i]!, lo, hi, f: pos[i]!, cell: pos[i]!, hit: false };
   };
 
   const onMove = (ev: PointerEvent): void => {
@@ -338,7 +345,7 @@ export function renderGame(root: HTMLElement, levelId: string, deps: Deps): () =
     if (!d.started) {
       if (Math.hypot(ev.clientX - d.sx, ev.clientY - d.sy) < MOVE_PX) return;
       d.started = true;
-      d.ref = cur;
+      d.off = cur - d.sa;
       clearHint();
       const el = els[d.i]!;
       el.classList.remove('anim', 'hop', 'knock');
@@ -346,7 +353,9 @@ export function renderGame(root: HTMLElement, levelId: string, deps: Deps): () =
       sfx.pick();
       return;
     }
-    const raw = d.from + (cur - d.ref) / bc;
+    d.off *= 0.72;
+    if (Math.abs(d.off) < 0.3) d.off = 0;
+    const raw = d.from + (cur - d.sa - d.off) / bc;
     const f = Math.min(d.hi, Math.max(d.lo, raw));
     const hit = raw < d.lo - 0.04 || raw > d.hi + 0.04;
     if (hit && !d.hit) {
@@ -477,6 +486,11 @@ export function renderGame(root: HTMLElement, levelId: string, deps: Deps): () =
       level,
       state: () => ({ pos: pos.slice(), moves, last, cleared, bc }),
       layout: () => ({ bc, PAD, EXIT_W }),
+      /** いま動かせる車（確認用） */
+      movable: () => {
+        const occ = occupancy(P, pos);
+        return pos.map((from, i) => ({ i, from, ...rangeOf(P, pos, occ, i) })).filter((m) => m.hi > m.lo);
+      },
       /** 手順をそのまま打ち込む（見た目の確認用） */
       apply: (i: number, to: number) => {
         commit(i, pos[i]!, to);
@@ -489,6 +503,7 @@ export function renderGame(root: HTMLElement, levelId: string, deps: Deps): () =
 
   return () => {
     disposed = true;
+    hints.dispose();
     ro.disconnect();
     timers.forEach((t) => window.clearTimeout(t));
     window.clearTimeout(msgTimer);

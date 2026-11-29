@@ -153,3 +153,23 @@ export function randomSuccess(P: Parsed, start: ArrayLike<number>, trials: numbe
   }
   return ok / trials;
 }
+
+/** analyze の距離表から、pos からの最短手順を作る（毎回、距離が 1 減る手のうち最初のものを選ぶ）。表に無ければ null */
+export function hintPath(P: Parsed, dist: Map<number, number>, pos: ArrayLike<number>): Move[] | null {
+  let k = keyOf(P, pos);
+  let d = dist.get(k);
+  if (d === undefined) return null;
+  const out: Move[] = [];
+  while (d > 0) {
+    let pick: { nk: number; car: number; to: number } | null = null;
+    neighbors(P, k, (nk, car, to) => {
+      if (!pick && dist.get(nk) === d! - 1) pick = { nk, car, to };
+    });
+    if (!pick) return null;
+    const p = pick as { nk: number; car: number; to: number };
+    out.push({ car: p.car, from: posOfKey(P, k)[p.car]!, to: p.to });
+    k = p.nk;
+    d--;
+  }
+  return out;
+}

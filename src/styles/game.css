@@ -21,12 +21,15 @@
   align-items: center;
   justify-content: center;
 }
-.stars-stat {
-  letter-spacing: 1px;
-  padding: 3px 10px;
-}
-.stars-stat .star {
-  font-size: 14px;
+/* 画面には出さず、スクリーンリーダーにだけ読ませる */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 /* 盤（駐車場）: 行・列を両方明示したグリッド。大きさは JS が決める（--bc = 1 マスの px）。車はこの中の絶対配置 */
@@ -62,7 +65,7 @@
   box-sizing: border-box;
   border-radius: 0 10px 10px 0;
   background: var(--cell);
-  box-shadow: inset 0 0 0 1.5px rgb(185 167 155 / 0.45), 2px 0 5px rgb(115 80 86 / 0.12);
+  box-shadow: inset 0 0 0 1.5px rgb(185 167 155 / 0.45);
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -94,10 +97,12 @@
   -webkit-tap-highlight-color: transparent;
   will-change: transform;
 }
+/* 当たり判定: 見えている範囲が 44px 以上ならそのまま。足りない盤（bc < 44px）だけ、短辺が 44px になるまで外へ広げる。
+   広げすぎると隣の車の見えている範囲を奪うので、必要な分だけ。 */
 .car::before {
   content: '';
   position: absolute;
-  inset: -4px;
+  inset: calc(min(0px, var(--bc) - 44px) / 2);
 }
 .car svg {
   display: block;
@@ -128,16 +133,7 @@
   }
 }
 .car.hinted svg {
-  filter: drop-shadow(0 0 5px var(--hint)) drop-shadow(0 0 2px var(--hint));
-  animation: pulse 800ms ease-in-out infinite alternate;
-}
-@keyframes pulse {
-  from {
-    filter: drop-shadow(0 0 2px var(--hint));
-  }
-  to {
-    filter: drop-shadow(0 0 8px var(--hint)) drop-shadow(0 0 3px var(--hint));
-  }
+  filter: drop-shadow(0 0 5px var(--hint));
 }
 .car.ghost {
   z-index: 4;

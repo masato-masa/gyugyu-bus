@@ -101,12 +101,3 @@
 .world-name {
   white-space: nowrap;
 }
-.world-size {
-  margin-left: 4px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--surface-2);
-  color: var(--muted);
-  font-size: 0.72rem;
-  font-weight: 600;
-}

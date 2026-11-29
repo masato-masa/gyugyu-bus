@@ -7,13 +7,17 @@
 //   ・再現: 「解けた状態の盤」base から、面の番号だけで同じ初期状態・状態数・最短手順の本数が出る。重複した盤が無い。
 //   ・ヒント: どの状態でも、ヒントの 1 手は最短手順の最初の手（出口までの距離が 1 減る）。ヒントだけで par 手で完走できる。
 //     さらに、わざと最短からそれた 1 手のあとでも、ヒントに従えば距離どおりの手数で出口へ着く。
-//   ・難度: par はワールド内も全体も下がらず、ワールドの平均 par は厳密に上がる。par の範囲（W1 は 3〜6、W8 は 20〜40）。
+//   ・難度: par はワールド内も全体も下がらず、ワールドの平均 par は厳密に上がる。par の範囲（W1 は 2〜6、W8 は 30〜40）。
+//   ・導入（W1）: 面ごとに「立ちふさがる車の台数・どかすための依存の段数・状態数」が教える内容どおりで、
+//     par・状態数が面ごとに増え、最後の面（1-5）のでたらめ成功率は 90% 以下。
+//   ・偏り（W6〜W8）: バスの行・初期列が 1 つに寄らない、横縦の比・空きマスの左右上下差が範囲内、既出の盤との配置差が下限以上。
 //     状態数・最短手順の本数・でたらめプレイの成功率を測って表にする（でたらめプレイの成功率は、ワールドの平均が上がるほど下がること）。
 import data from '../src/levels.json' with { type: 'json' };
 import { gridOf, isGoal, keyOf, parseBase, parseLevel, posOfKey, slides, starsOf, type LevelDef, sameDir } from '../src/logic.ts';
-import { analyze, countOptimal, hash2, mulberry32, randomSuccess, solve } from '../src/solver.ts';
+import { analyze, countOptimal, hash2, hintPath, mulberry32, randomSuccess, solve } from '../src/solver.ts';
 import { minMovesB } from './solver-b.ts';
-import { CAP, LADDER, pickStart } from './gen-levels.ts';
+import { CAP, LADDER, cellDiff, emptySkew, pickStart, startGrid } from './gen-levels.ts';
+import { lessonOf } from './lesson.ts';
 
 let fails = 0;
 const ok = (cond: boolean, msg: string): void => {
@@ -43,6 +47,8 @@ interface Row {
   distinct: number;
 }
 const rows: Row[] = [];
+const lessonRows: string[] = [];
+const shapeRows: { id: string; row: number; col: number; want: number; v: number; lr: number; tb: number; empty: number; nearest: number }[] = [];
 const startKeys = new Set<string>();
 const baseKeys = new Set<string>();
 
@@ -118,9 +124,10 @@ all.forEach((l, no) => {
   ok(PB.start[0] === PB.goal, `${tag}: base の盤でバスが出口の位置にいない`);
   const AB = analyze(PB, PB.start, CAP)!;
   ok(AB.dist.size === l.states && AB.dist.get(startKey) === l.par, `${tag}: base から測り直すと状態数・par が合わない`);
-  const again = pickStart(no + 1, l.base, l.n, AB.dist, l.par);
+  const priors = all.slice(0, no).filter((o) => o.n === l.n).map(startGrid);
+  const again = pickStart(no + 1, l.base, l.n, AB.dist, l.par, spec, priors, true);
   const startAgain = P.start.map((v) => v);
-  ok(again.every((v, i) => v === startAgain[i]), `${tag}: 面の番号から初期状態が再現できない`);
+  ok(!!again && again.every((v, i) => v === startAgain[i]), `${tag}: 面の番号から初期状態が再現できない`);
   const sols = countOptimal(PB, startKey, AB.dist);
   ok(sols === l.sols, `${tag}: 最短手順の本数 ${sols} ≠ 記録 ${l.sols}`);
   // base と cars は同じ車の並び（長さ・向きが同じ）
@@ -168,12 +175,52 @@ all.forEach((l, no) => {
       n2++;
     }
     ok(n2 === d2, `${tag}: それたあとのヒント完走が ${n2} 手（距離 ${d2}）`);
+    // Worker が使う距離表からのヒント（hintPath）: 長さが距離と同じで、1 手ごとに規則どおり・距離が 1 減る
+    for (const [label, from] of [['初期', P.start.slice()], ['それた後', (() => { const t = P.start.slice(); t[pickM.car] = pickM.to; return t; })()]] as [string, number[]][]) {
+      const hp = hintPath(P, A.dist, from);
+      const d0 = A.dist.get(keyOf(P, from))!;
+      let good = !!hp && hp.length === d0;
+      if (hp) {
+        const t = from.slice();
+        for (const m of hp) {
+          if (!slides(P, t).some((s) => s.car === m.car && s.from === m.from && s.to === m.to)) good = false;
+          t[m.car] = m.to;
+        }
+        good = good && isGoal(P, t);
+      }
+      ok(good, `${tag}: 距離表のヒント（${label}）が最短手順にならない`);
+    }
   }
 
   // 難度の指標
   const rnd = randomSuccess(P, P.start, 300, 250, mulberry32(hash2(no + 1, 7)));
   const distinct = new Set(path!.map((m) => m.car)).size;
   rows.push({ id: l.id, n: l.n, cars: l.cars.length, par: l.par, states: l.states, sols: l.sols, rnd, distinct });
+
+  // 導入面: 教える内容どおりの初期配置か
+  if (spec.lesson) {
+    const L = spec.lesson;
+    const x = lessonOf(P, P.start);
+    ok(x.blockers >= L.blockers[0] && x.blockers <= L.blockers[1], `${tag}: 立ちふさがる車 ${x.blockers} 台（${L.blockers}）`);
+    ok(x.depth >= L.depth[0] && x.depth <= L.depth[1], `${tag}: 依存の段数 ${x.depth}（${L.depth}）`);
+    ok(l.states >= L.minStates && l.states <= (L.maxStates ?? 1e9), `${tag}: 状態数 ${l.states}（${L.minStates}〜${L.maxStates ?? ''}）`);
+    if (L.maxRandom !== undefined) ok(rnd <= 0.9, `${tag}: でたらめ成功率 ${(rnd * 100).toFixed(1)}% > 90%`);
+    lessonRows.push(`| ${l.id} | ${l.n}×${l.n} | ${l.par} | ${x.blockers} | ${x.depth} | ${l.states} | ${(rnd * 100).toFixed(1)}% |`);
+  }
+  // 後半: 盤の偏りが範囲内か
+  if (spec.shape) {
+    const S = spec.shape;
+    const g = startGrid(l);
+    const sk = emptySkew(g, l.n);
+    const v = l.cars.slice(1).filter((c) => c[3] === 0).length / (l.cars.length - 1);
+    ok(l.cars[0]![0] === S.busRow, `${tag}: バスの行が ${l.cars[0]![0]}、指定は ${S.busRow}`);
+    ok(v >= S.vShare[0] - 1e-9 && v <= S.vShare[1] + 1e-9, `${tag}: 縦向きの割合 ${v.toFixed(2)}`);
+    ok(sk.lr <= S.balance && sk.tb <= S.balance, `${tag}: 空きマスの偏り 左右 ${sk.lr} 上下 ${sk.tb}`);
+    let nearest = 99;
+    for (const o of all.slice(0, no)) if (o.n === l.n) nearest = Math.min(nearest, cellDiff(startGrid(o), g));
+    ok(nearest >= S.minDiff, `${tag}: 既出の盤との配置差 ${nearest} < ${S.minDiff}`);
+    shapeRows.push({ id: l.id, row: l.cars[0]![0]!, col: l.cars[0]![1]!, want: S.busCol, v, lr: sk.lr, tb: sk.tb, empty: g.filter((x) => x === 0).length, nearest });
+  }
 });
 
 // ---- 難度の単調性 ----
@@ -186,11 +233,30 @@ const wPar = worldRows.map((ws) => avg(ws.map((r) => r.par)));
 const wRnd = worldRows.map((ws) => avg(ws.map((r) => r.rnd)));
 const wStates = worldRows.map((ws) => avg(ws.map((r) => r.states)));
 wPar.forEach((v, i) => i > 0 && ok(v > wPar[i - 1]!, `ワールド平均 par が上がらない: W${i}→W${i + 1}`));
-wRnd.forEach((v, i) => i > 0 && ok(v <= wRnd[i - 1]! + 1e-9, `ワールド平均のでたらめ成功率が上がっている: W${i}→W${i + 1} (${wRnd[i - 1]!.toFixed(3)} → ${v.toFixed(3)})`));
+// 1% 未満どうしは 300 回の試行の揺れなので、0.5 ポイントまでは同じとみなす
+wRnd.forEach((v, i) => i > 0 && ok(v <= wRnd[i - 1]! + (wRnd[i - 1]! < 0.01 ? 0.005 : 1e-9), `ワールド平均のでたらめ成功率が上がっている: W${i}→W${i + 1} (${wRnd[i - 1]!.toFixed(3)} → ${v.toFixed(3)})`));
 const w1 = worldRows[0]!.map((r) => r.par);
 const w8 = worldRows[7]!.map((r) => r.par);
-ok(Math.min(...w1) >= 3 && Math.max(...w1) <= 6, `W1 の par が 3〜6 でない: ${w1}`);
-ok(Math.min(...w8) >= 20 && Math.max(...w8) <= 40, `W8 の par が 20〜40 でない: ${w8}`);
+ok(Math.min(...w1) >= 2 && Math.max(...w1) <= 6, `W1 の par が 2〜6 でない: ${w1}`);
+ok(w1.every((p, i) => i === 0 || p > w1[i - 1]!), `W1 の par が 1 面ごとに上がらない: ${w1}`);
+const w1s = worldRows[0]!.map((r) => r.states);
+ok(w1s.every((p, i) => i === 0 || p > w1s[i - 1]!), `W1 の状態数が 1 面ごとに増えない: ${w1s}`);
+ok(Math.min(...w8) >= 30 && Math.max(...w8) <= 40, `W8 の par が 30〜40 でない: ${w8}`);
+// W6〜W8 の par の範囲と、バスの行・列の偏り
+[[5, 20, 24], [6, 24, 30], [7, 30, 40]].forEach(([wi, lo, hi]) => {
+  const ps = worldRows[wi!]!.map((r) => r.par);
+  ok(Math.min(...ps) >= lo! && Math.max(...ps) <= hi!, `W${wi! + 1} の par が ${lo}〜${hi} でない: ${ps}`);
+});
+const countBy = (xs: number[]): number[] => xs.reduce((a, x) => ((a[x] = (a[x] ?? 0) + 1), a), [] as number[]);
+if (shapeRows.length) {
+  const byRow = countBy(shapeRows.map((r) => r.row));
+  const byCol = countBy(shapeRows.map((r) => r.col));
+  ok(Math.max(...byRow.map((x) => x ?? 0)) <= 3, `W6〜W8 のバスの行が偏っている: ${byRow}`);
+  ok(Math.max(...byCol.map((x) => x ?? 0)) <= 5, `W6〜W8 のバスの初期列が偏っている: ${byCol}`);
+  const pairCount = new Map<string, number>();
+  shapeRows.forEach((r) => pairCount.set(`${r.row},${r.col}`, (pairCount.get(`${r.row},${r.col}`) ?? 0) + 1));
+  ok(Math.max(...pairCount.values()) <= 2, 'W6〜W8 でバスの（行, 列）が 3 面以上で重なる');
+}
 
 // ---- 表 ----
 const f = (x: number, d = 0): string => x.toFixed(d);
@@ -200,6 +266,21 @@ console.log('|---|---|---|---|---|---|---|');
 worldRows.forEach((ws, i) =>
   console.log(`| W${i + 1} | ${ws[0]!.n}×${ws[0]!.n} | ${ws.map((r) => r.par).join('/')} | ${f(wStates[i]!)} | ${f(avg(ws.map((r) => r.sols)))} | ${f(avg(ws.map((r) => r.distinct)), 1)} | ${f(wRnd[i]! * 100, 1)}% |`),
 );
+if (lessonRows.length) {
+  console.log('\nW1 の導入');
+  console.log('| 面 | 盤 | par | 立ちふさがる車 | 依存の段数 | 状態数 | でたらめ成功率 |');
+  console.log('|---|---|---|---|---|---|---|');
+  lessonRows.forEach((r) => console.log(r));
+}
+if (shapeRows.length) {
+  const byRow = countBy(shapeRows.map((r) => r.row));
+  const byCol = countBy(shapeRows.map((r) => r.col));
+  const nz = (a: number[], k: number): number => a[k] ?? 0;
+  console.log('\nW6〜W8 の偏り');
+  console.log(`バスの行 0〜5 の面数: ${[0, 1, 2, 3, 4, 5].map((k) => nz(byRow, k)).join('/')}、バスの初期列 0〜3 の面数: ${[0, 1, 2, 3].map((k) => nz(byCol, k)).join('/')}`);
+  console.log(`バスの初期列が指定どおりの面: ${shapeRows.filter((r) => r.col === r.want).length} / ${shapeRows.length}（残りは、その par・盤の組で指定の列の状態が無かったので、近い列）`);
+  console.log(`縦向きの割合 ${f(Math.min(...shapeRows.map((r) => r.v)), 2)}〜${f(Math.max(...shapeRows.map((r) => r.v)), 2)}、空きマスの左右差の最大 ${Math.max(...shapeRows.map((r) => r.lr))}・上下差の最大 ${Math.max(...shapeRows.map((r) => r.tb))}、既出の盤との配置差の最小 ${Math.min(...shapeRows.map((r) => r.nearest))}（マス）`);
+}
 console.log(`\n全 ${rows.length} 面 / par ${Math.min(...rows.map((r) => r.par))}〜${Math.max(...rows.map((r) => r.par))} / 車 ${Math.min(...rows.map((r) => r.cars))}〜${Math.max(...rows.map((r) => r.cars))} 台 / 状態数 ${Math.min(...rows.map((r) => r.states))}〜${Math.max(...rows.map((r) => r.states))}`);
 console.log(`でたらめ成功率（300 回・250 手まで）: 1-1 = ${f(rows[0]!.rnd * 100)}% / 8-5 = ${f(rows[rows.length - 1]!.rnd * 100)}%`);
 console.log(`所要 ${((Date.now() - t0) / 1000).toFixed(1)} 秒`);

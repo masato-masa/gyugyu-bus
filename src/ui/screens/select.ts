@@ -2,12 +2,6 @@ import { ALL_LEVELS, WORLDS } from '../../levels.ts';
 import { iconBack } from '../icons.ts';
 import type { Deps } from '../types.ts';
 
-const sizeLabel = (ns: number[]): string => {
-  const a = Math.min(...ns);
-  const b = Math.max(...ns);
-  return a === b ? `${a}×${a}` : `${a}×${a}〜${b}×${b}`;
-};
-
 export function renderSelect(root: HTMLElement, deps: Deps): () => void {
   const { store } = deps;
   const worlds = WORLDS.map((w) => {
@@ -23,7 +17,7 @@ export function renderSelect(root: HTMLElement, deps: Deps): () => void {
       })
       .join('');
     return `<section class="world">
-      <h2 class="world-head"><span class="world-name">${w.id} ${w.name} <span class="world-size">${sizeLabel(w.levels.map((l) => l.n))}</span></span></h2>
+      <h2 class="world-head"><span class="world-name">${w.id} ${w.name}</span></h2>
       <div class="level-grid">${cards}</div>
     </section>`;
   }).join('');

@@ -3,8 +3,9 @@ import { starsOf } from '../logic.ts';
 
 // 他のゲームと被らない接頭辞（gyugyubus:）。クリア・★は面の番号（1-1〜8-5）に付く。
 // 途中のようす（KEY_SAVE）は盤そのものなので、面を作り直したら v を上げて捨てる（★の記録は面番号に付くので残す）。
+//   v2（GB-4・GB-5）: W1 と W6〜W8 の盤を作り直した。面の ID（1-1〜8-5）は同じなので、クリアと★は引き継ぐ。途中のようすだけ捨てる。
 const KEY = 'gyugyubus:v1';
-const KEY_SAVE = 'gyugyubus:save:v1';
+const KEY_SAVE = 'gyugyubus:save:v2';
 type Rec = { stars: 1 | 2 | 3 };
 /** 途中のようす。s = 車ごとの位置を , でつないだもの、m = 手数、l = 最後に動かした「車:向き(1 か -1)」。 */
 export interface Saved {
